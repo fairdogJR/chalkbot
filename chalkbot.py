@@ -1109,6 +1109,23 @@ Write a complete, immediately-runnable Manim CE scene that explains:
 - Position with `.next_to(other, DIRECTION, buff=0.3)`, `.move_to(...)`, `.shift(...)`, `.to_edge(UP)`, `.to_corner(UL)`
 - Set background via `config.background_color = '#xxxxxx'` at the top of `construct` (before adding mobjects)
 
+## CRITICAL — Do NOT invent methods. Calling a nonexistent method on an Axes/Mobject raises
+`TypeError: getter() got an unexpected keyword argument 'color'` because Manim falls through to
+a property getter. ONLY use these documented patterns:
+
+- **Gridlines on axes** → use `NumberPlane(x_range=..., y_range=..., background_line_style={{"stroke_opacity": 0.3, "stroke_color": GRAY}})` instead of `Axes`. There is NO `axes.get_grid_lines()`, NO `axes.add_grid()`, NO `axes.show_grid()`.
+- **Axis labels** → `axes.get_axis_labels(Text("t"), Text("V"))` returns a VGroup. Add it with `self.play(Write(labels))`.
+- **Tick numbers on axes** → pass `axis_config={{"include_numbers": True}}` to `Axes(...)`, OR call `axes.add_coordinates()` after creation.
+- **Plot a function on axes** → `axes.plot(lambda x: f(x), x_range=[a, b], color=BLUE)`. Returns a `ParametricFunction`.
+- **Plot a horizontal line at y=k** → `axes.plot(lambda x: k, x_range=[a, b])`, NOT `axes.get_horizontal_line()`.
+- **Color a mobject after creation** → `mob.set_color(RED)` or `mob.set_fill(RED, opacity=0.5)` or `mob.set_stroke(RED, width=3)`.
+- **Opacity** → `mob.set_opacity(0.5)` (whole mobject) or per-component `set_fill(opacity=...)`/`set_stroke(opacity=...)`.
+- **Make a dashed line** → `DashedLine(start, end, dash_length=0.1)` — there is NO `Line(...).make_dashed()`.
+- **Brace a region** → `Brace(mobject, direction=DOWN)` then `brace.get_text("label")` or `brace.get_tex("k")`.
+- **Highlight / box a region** → `SurroundingRectangle(mobject, color=YELLOW, buff=0.1)`.
+
+If a method or kwarg is not on this list and you're not 100% certain it exists in current Manim CE, find a different way to express it using only the patterns above.
+
 ## Layout & composition rules
 - Manim frame is ~14.2 wide × 8 tall. Keep elements within roughly x ∈ [-6.5, 6.5], y ∈ [-3.5, 3.5]
 - Title at top via `.to_edge(UP)`; main content centered or below; never let elements overlap unintentionally
@@ -1149,11 +1166,12 @@ Mentally trace through the code and verify:
 1. Every coordinate is `np.array([x, y, 0])` or a direction constant — no bare `[x, y]`
 2. Every method-call animation uses `.animate` (e.g. `mob.animate.shift(UP)`)
 3. Every animation name exists in current Manim CE (no `ShowCreation`, no `TexMobject`)
-4. Every `axes.plot` lambda is safe across its `x_range` (no division by zero, no log of negatives)
-5. No mobject is positioned off-frame
-6. The scene ends with `self.wait(2)`
-7. The code is properly formatted with one statement per line and 4-space indentation
-8. The output is wrapped in a single ```python ... ``` fenced block with nothing outside it\
+4. Every method called on an Axes/Mobject is in the allowed list above (NO `get_grid_lines`, NO `add_grid`, NO `show_grid`, NO `make_dashed`)
+5. Every `axes.plot` lambda is safe across its `x_range` (no division by zero, no log of negatives)
+6. No mobject is positioned off-frame
+7. The scene ends with `self.wait(2)`
+8. The code is properly formatted with one statement per line and 4-space indentation
+9. The output is wrapped in a single ```python ... ``` fenced block with nothing outside it\
 """
 
 
