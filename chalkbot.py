@@ -339,7 +339,7 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
   <div class="modal">
     <button class="modal-close" onclick="closeHelp()">✕</button>
     <h3>⚡ Chalkbot Help</h3>
-    <p><b style="color:var(--light)">Prompt Helper:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, detail level, and optionally toggle <b>🔊 Audio</b> for subtle SFX (write tick on text, gentle whoosh on arrows, soft sine pad on waveforms — capped at ~6-8 cues per scene). Hit Build Prompt, copy, paste into Claude.ai. Save favourite prompts to reload them later.</p>
+    <p><b style="color:var(--light)">Prompt Helper:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, detail level, and optionally toggle <b>🔊 Audio</b> for subtle SFX (write tick on text, gentle whoosh on arrows, soft sine pad on waveforms — capped at ~6-8 cues per scene). Toggle <b>⬜ Transparent</b> to tell Claude not to set a background color, so the scene renders cleanly on a transparent canvas. Hit Build Prompt, copy, paste into Claude.ai. Save favourite prompts to reload them later.</p>
     <p><b style="color:var(--light)">Slate code:</b> Paste a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
     <p><b style="color:var(--light)">Storyboard:</b> Each rendered clip appears below. Click any row to load its code back into the editor. Hover to reveal Play, Download, Delete.</p>
     <p><b style="color:var(--light)">Slates:</b> A Slate saves the entire session including all code. Load a Slate to restore storyboard and auto-load the first clip's code.</p>
@@ -354,6 +354,14 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
     <p style="margin-left:12px">5. Select <code>chalkbot_session.edl</code> from your Downloads folder.</p>
     <p style="margin-left:12px">6. In the dialog set <b>Standard FPS</b> to the same value, click <b>OK</b>. Resolve builds a V1 timeline with your clips in order and your section labels as event comments.</p>
     <p style="color:#888;font-size:12px;margin-top:8px">⚠ The EDL references each clip by basename only (e.g. <code>4f7bae2c_MyScene.mp4</code>) — wherever you put the MP4s, just make sure they're in the Media Pool before importing the EDL.</p>
+
+    <h3 style="margin-top:24px;font-size:16px">⬜ Transparent Overlay (.mov)</h3>
+    <p>Check <b>⬜ Transparent</b> in the Prompt Helper to tell Claude not to set a background color, then check <b>⬜ Alpha</b> in the render row before hitting Render. The output will be a <code>.mov</code> with a full alpha channel — only your drawn elements are opaque.</p>
+    <p style="margin-left:12px">1. Download the <code>.mov</code> using the ⬇ button on its clip row.</p>
+    <p style="margin-left:12px">2. In Resolve's Media Pool, import your background footage and the <code>.mov</code>.</p>
+    <p style="margin-left:12px">3. Place the background on V1 and the <code>.mov</code> on V2 in the timeline. Resolve reads the embedded alpha automatically — no key needed.</p>
+    <p style="margin-left:12px">4. If the overlay looks wrong, check <b>Inspector → Composite → Composite Mode: Normal</b> and confirm <b>Alpha Mode: Premultiplied</b> or <b>Straight</b> depending on what Manim wrote (try both).</p>
+    <p style="color:#888;font-size:12px;margin-top:8px">⚠ Browser preview of <code>.mov</code> files may not play in Chrome/Firefox — download and open locally to verify. Safari plays them natively.</p>
   </div>
 </div>
 
@@ -408,6 +416,10 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
           <input type="checkbox" id="ph-audio">
           <span>🔊 Audio</span>
         </label>
+        <label class="ph-audio-toggle" data-tip="Generate scene for transparent .mov overlay — no background color set">
+          <input type="checkbox" id="ph-transparent">
+          <span>⬜ Transparent</span>
+        </label>
         <button class="btn btn-primary btn-sm" onclick="buildPrompt()" data-tip="Build prompt to copy into Claude">Build Prompt</button>
       </div>
 
@@ -452,6 +464,11 @@ class MyScene(Scene):
           <option value="h">High</option>
         </select>
       </div>
+      <label class="ph-audio-toggle" style="margin-bottom:0;align-self:flex-end"
+             data-tip="Render with alpha channel (.mov) — transparent background for overlay in DaVinci Resolve">
+        <input type="checkbox" id="transparent">
+        <span>⬜ Alpha</span>
+      </label>
       <button id="render-btn" class="btn btn-primary" onclick="doRender()" data-tip="Render and add to storyboard">▶ Render</button>
     </div>
 
@@ -549,10 +566,11 @@ async function doRender() {
 
   let data;
   try {
+    const transparent = document.getElementById('transparent').checked;
     const res = await fetch('/render', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, scene, quality, label })
+      body: JSON.stringify({ code, scene, quality, label, transparent })
     });
     data = await res.json();
   } catch (e) {
@@ -570,10 +588,12 @@ async function doRender() {
   }
   status.className = '';
   status.innerHTML = `✅ Done — ${data.duration}s`;
+  const previewSrc = data.preview_filename || data.filename;
+  const dlLabel    = data.preview_filename ? '⬇ Download .mov' : '⬇ Download';
   preview.innerHTML = `
     <div class="video-wrap">
-      <video controls autoplay src="/video/${escHtml(data.filename)}"></video>
-      <a class="dl-btn" href="/video/${escHtml(data.filename)}" download="${escHtml(data.filename)}" data-tip="Download MP4">⬇ Download</a>
+      <video controls autoplay src="/video/${escHtml(previewSrc)}"></video>
+      <a class="dl-btn" href="/video/${escHtml(data.filename)}" download="${escHtml(data.filename)}" data-tip="${dlLabel}">${dlLabel}</a>
     </div>`;
   await loadStoryboard();
 }
@@ -596,7 +616,12 @@ async function loadStoryboard(autoLoadIdx = -1) {
     return;
   }
 
-  sb.innerHTML = sessionClips.map((clip, i) => `
+  sb.innerHTML = sessionClips.map((clip, i) => {
+    const isMov = clip.filename && clip.filename.endsWith('.mov');
+    const alphaTag = isMov
+      ? `<span style="font-size:10px;color:#888;border:1px solid #333;border-radius:3px;padding:1px 5px;flex-shrink:0">.mov⬜</span>`
+      : '';
+    return `
     <div class="clip-row${i === activeClipIdx ? ' active' : ''}" id="clip-row-${i}"
          onclick="loadClipCode(${i})">
       <input type="checkbox" class="clip-pick" data-idx="${i}" checked
@@ -605,10 +630,11 @@ async function loadStoryboard(autoLoadIdx = -1) {
              data-tip="Include in EDL export">
       <span class="clip-actions" onclick="event.stopPropagation()">
         <button class="ic-btn" onclick="playClip(${i})" data-tip="Preview">▶</button>
-        <a class="ic-btn" href="/video/${escHtml(clip.filename)}" download="${escHtml(clip.filename)}" data-tip="Download">⬇</a>
+        <a class="ic-btn" href="/video/${escHtml(clip.filename)}" download="${escHtml(clip.filename)}" data-tip="${isMov ? 'Download .mov' : 'Download'}">⬇</a>
         <button class="ic-btn del" onclick="deleteClip(${i})" data-tip="Remove">✕</button>
       </span>
       <span class="clip-num">${i+1}</span>
+      ${alphaTag}
       <span class="clip-scene">${escHtml(clip.scene)}</span>
       <span class="clip-dur">${escHtml(clip.duration)}s</span>
       <span class="clip-label">
@@ -616,7 +642,8 @@ async function loadStoryboard(autoLoadIdx = -1) {
           onclick="event.stopPropagation()"
           onchange="updateLabel(${i}, this.value)">
       </span>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 
   if (autoLoadIdx >= 0 && autoLoadIdx < sessionClips.length) {
     loadClipCode(autoLoadIdx);
@@ -650,14 +677,16 @@ async function clearSession() {
 }
 
 function playClip(idx) {
-  const clip    = sessionClips[idx];
+  const clip      = sessionClips[idx];
   if (!clip) return;
-  const fn      = escHtml(clip.filename);
-  const preview = document.getElementById('preview');
+  const previewFn = escHtml(clip.preview_filename || clip.filename);
+  const dlFn      = escHtml(clip.filename);
+  const dlLabel   = clip.preview_filename ? '⬇ Download .mov' : '⬇ Download';
+  const preview   = document.getElementById('preview');
   preview.innerHTML = `
     <div class="video-wrap">
-      <video controls autoplay src="/video/${fn}"></video>
-      <a class="dl-btn" href="/video/${fn}" download="${fn}" data-tip="Download">⬇ Download</a>
+      <video controls autoplay src="/video/${previewFn}"></video>
+      <a class="dl-btn" href="/video/${dlFn}" download="${dlFn}" data-tip="${dlLabel}">${dlLabel}</a>
     </div>`;
   preview.scrollIntoView({ behavior: 'smooth' });
 }
@@ -757,10 +786,11 @@ async function buildPrompt() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       topic,
-      theme:  document.getElementById('ph-theme').value,
-      pace:   document.getElementById('ph-pace').value,
-      detail: document.getElementById('ph-detail').value,
-      audio:  document.getElementById('ph-audio').checked,
+      theme:       document.getElementById('ph-theme').value,
+      pace:        document.getElementById('ph-pace').value,
+      detail:      document.getElementById('ph-detail').value,
+      audio:       document.getElementById('ph-audio').checked,
+      transparent: document.getElementById('ph-transparent').checked,
     })
   });
   const data = await res.json();
@@ -789,10 +819,11 @@ async function savePrompt() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       name, topic,
-      theme:  document.getElementById('ph-theme').value,
-      pace:   document.getElementById('ph-pace').value,
-      detail: document.getElementById('ph-detail').value,
-      audio:  document.getElementById('ph-audio').checked,
+      theme:       document.getElementById('ph-theme').value,
+      pace:        document.getElementById('ph-pace').value,
+      detail:      document.getElementById('ph-detail').value,
+      audio:       document.getElementById('ph-audio').checked,
+      transparent: document.getElementById('ph-transparent').checked,
     })
   });
   document.getElementById('ph-save-name').value = '';
@@ -818,11 +849,12 @@ async function loadSavedPrompt(filename) {
   const list = await res.json();
   const p    = list.find(x => x.filename === filename);
   if (!p) return;
-  document.getElementById('ph-topic').value    = p.topic  || '';
-  document.getElementById('ph-theme').value    = p.theme  || 'chalk';
-  document.getElementById('ph-pace').value     = p.pace   || 'deliberate';
-  document.getElementById('ph-detail').value   = p.detail || 'overview';
-  document.getElementById('ph-audio').checked  = !!p.audio;
+  document.getElementById('ph-topic').value         = p.topic  || '';
+  document.getElementById('ph-theme').value         = p.theme  || 'chalk';
+  document.getElementById('ph-pace').value          = p.pace   || 'deliberate';
+  document.getElementById('ph-detail').value        = p.detail || 'overview';
+  document.getElementById('ph-audio').checked       = !!p.audio;
+  document.getElementById('ph-transparent').checked = !!p.transparent;
   await buildPrompt();
 }
 
@@ -871,11 +903,12 @@ def clean_pasted_code(code: str) -> str:
 
 @app.route('/render', methods=['POST'])
 def render():
-    data    = request.json
-    code    = clean_pasted_code(data.get('code', ''))
-    scene   = data.get('scene', 'MyScene')
-    quality = data.get('quality', 'l')
-    label   = data.get('label', scene)
+    data        = request.json
+    code        = clean_pasted_code(data.get('code', ''))
+    scene       = data.get('scene', 'MyScene')
+    quality     = data.get('quality', 'l')
+    label       = data.get('label', scene)
+    transparent = bool(data.get('transparent', False))
 
     if not code.strip():
         return jsonify(error="No code provided")
@@ -898,22 +931,24 @@ def render():
     with open(py_file, 'w') as f:
         f.write(code)
 
+    cmd = [MANIM, f'-q{quality}', '--media_dir', MEDIA_DIR, py_file, scene]
+    if transparent:
+        cmd.append('--transparent')
+
     try:
-        result = subprocess.run(
-            [MANIM, f'-q{quality}', '--media_dir', MEDIA_DIR, py_file, scene],
-            capture_output=True, text=True, timeout=300
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         if result.returncode != 0:
             return jsonify(error=result.stderr[-1500:])
     except subprocess.TimeoutExpired:
         return jsonify(error="Render timed out (300s)")
 
-    pattern = os.path.join(MEDIA_DIR, 'videos', job_id, '**', f'{scene}.mp4')
+    ext     = 'mov' if transparent else 'mp4'
+    pattern = os.path.join(MEDIA_DIR, 'videos', job_id, '**', f'{scene}.{ext}')
     matches = glob.glob(pattern, recursive=True)
     if not matches:
-        return jsonify(error="Output MP4 not found")
+        return jsonify(error=f"Output {ext.upper()} not found")
 
-    out_name = f"{job_id}_{scene}.mp4"
+    out_name = f"{job_id}_{scene}.{ext}"
     out_path = os.path.join(MEDIA_DIR, out_name)
     os.rename(matches[0], out_path)
 
@@ -927,24 +962,44 @@ def render():
     except:
         pass
 
+    # For transparent .mov, generate a flattened MP4 for browser preview
+    preview_name = None
+    if transparent:
+        preview_name = f"{job_id}_{scene}_preview.mp4"
+        preview_path = os.path.join(MEDIA_DIR, preview_name)
+        try:
+            subprocess.run(
+                ['ffmpeg', '-y', '-i', out_path,
+                 '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
+                 '-pix_fmt', 'yuv420p', preview_path],
+                capture_output=True, timeout=60
+            )
+            if not os.path.exists(preview_path):
+                preview_name = None
+        except Exception:
+            preview_name = None
+
     session = load_session()
     session.append({
-        'scene':    scene,
-        'label':    label,
-        'filename': out_name,
-        'duration': duration,
-        'job_id':   job_id,
-        'code':     code,
+        'scene':           scene,
+        'label':           label,
+        'filename':        out_name,
+        'preview_filename': preview_name,
+        'duration':        duration,
+        'job_id':          job_id,
+        'code':            code,
+        'transparent':     transparent,
     })
     save_session(session)
-    return jsonify(filename=out_name, duration=duration)
+    return jsonify(filename=out_name, preview_filename=preview_name, duration=duration)
 
 @app.route('/video/<filename>')
 def video(filename):
     path = os.path.join(MEDIA_DIR, filename)
     if not os.path.exists(path):
         return "Not found", 404
-    return send_file(path, mimetype='video/mp4')
+    mime = 'video/quicktime' if filename.endswith('.mov') else 'video/mp4'
+    return send_file(path, mimetype=mime)
 
 @app.route('/session')
 def session_get():
@@ -1220,6 +1275,18 @@ Mentally trace through the code and verify:
 """
 
 
+_TRANSPARENT_SECTION = """\
+
+## Transparent background (overlay mode)
+This scene will be rendered with a transparent background using Manim's `--transparent` flag.
+Key rules for overlay-ready code:
+- Do NOT set `config.background_color` anywhere in `construct` — the background must stay transparent
+- Avoid `BackgroundRectangle` or any full-frame filled rectangle behind content
+- Filled shapes (circles, rectangles, arrows with fill) are fine — only the areas covered by mobjects will be opaque in the final alpha-channel video
+- The scene is designed to be composited on top of other footage or images in DaVinci Resolve
+- Annotations, callout arrows, and labels on a transparent canvas work especially well in this mode\
+"""
+
 _AUDIO_SECTION = """\
 
 ## Audio effects (subtle — restraint is the goal)
@@ -1241,13 +1308,15 @@ Rules:
 """
 
 
-def build_prompt_text(topic, theme, pace, detail, audio=False):
+def build_prompt_text(topic, theme, pace, detail, audio=False, transparent=False):
     body = _PROMPT_TEMPLATE.format(
         topic=topic,
         theme_desc=_THEMES.get(theme, _THEMES['chalk']),
         pace_desc=_PACES.get(pace, _PACES['deliberate']),
         detail_desc=_DETAILS.get(detail, _DETAILS['overview']),
     )
+    if transparent:
+        body += _TRANSPARENT_SECTION
     if audio:
         ensure_sounds()
         body += _AUDIO_SECTION
@@ -1260,29 +1329,31 @@ def list_saved_prompts():
         with open(fn) as f:
             d = json.load(f)
         out.append({
-            'filename': os.path.basename(fn),
-            'name':     d.get('name', 'Untitled'),
-            'topic':    d.get('topic', ''),
-            'theme':    d.get('theme', 'chalk'),
-            'pace':     d.get('pace', 'deliberate'),
-            'detail':   d.get('detail', 'overview'),
-            'audio':    d.get('audio', False),
-            'created':  d.get('created', ''),
+            'filename':    os.path.basename(fn),
+            'name':        d.get('name', 'Untitled'),
+            'topic':       d.get('topic', ''),
+            'theme':       d.get('theme', 'chalk'),
+            'pace':        d.get('pace', 'deliberate'),
+            'detail':      d.get('detail', 'overview'),
+            'audio':       d.get('audio', False),
+            'transparent': d.get('transparent', False),
+            'created':     d.get('created', ''),
         })
     return out
 
 
 @app.route('/prompt/build', methods=['POST'])
 def prompt_build():
-    data   = request.json or {}
-    topic  = data.get('topic', '').strip()
-    theme  = data.get('theme',  'chalk')
-    pace   = data.get('pace',   'deliberate')
-    detail = data.get('detail', 'overview')
-    audio  = bool(data.get('audio', False))
+    data        = request.json or {}
+    topic       = data.get('topic', '').strip()
+    theme       = data.get('theme',  'chalk')
+    pace        = data.get('pace',   'deliberate')
+    detail      = data.get('detail', 'overview')
+    audio       = bool(data.get('audio', False))
+    transparent = bool(data.get('transparent', False))
     if not topic:
         return jsonify(error="No topic provided"), 400
-    return jsonify(prompt=build_prompt_text(topic, theme, pace, detail, audio))
+    return jsonify(prompt=build_prompt_text(topic, theme, pace, detail, audio, transparent))
 
 
 @app.route('/prompts')
@@ -1292,19 +1363,21 @@ def prompts_list():
 
 @app.route('/prompts/save', methods=['POST'])
 def prompts_save():
-    data   = request.json or {}
-    name   = data.get('name', 'Untitled').strip()
-    topic  = data.get('topic', '').strip()
-    theme  = data.get('theme',  'chalk')
-    pace   = data.get('pace',   'deliberate')
-    detail = data.get('detail', 'overview')
-    audio  = bool(data.get('audio', False))
+    data        = request.json or {}
+    name        = data.get('name', 'Untitled').strip()
+    topic       = data.get('topic', '').strip()
+    theme       = data.get('theme',  'chalk')
+    pace        = data.get('pace',   'deliberate')
+    detail      = data.get('detail', 'overview')
+    audio       = bool(data.get('audio', False))
+    transparent = bool(data.get('transparent', False))
     slug   = name.lower().replace(' ', '_')[:32]
     ts     = datetime.now().strftime('%Y%m%d_%H%M%S')
     fn     = f"{slug}_{ts}.json"
     with open(os.path.join(PROMPTS_DIR, fn), 'w') as f:
         json.dump({'name': name, 'topic': topic, 'theme': theme,
                    'pace': pace, 'detail': detail, 'audio': audio,
+                   'transparent': transparent,
                    'created': datetime.now().strftime('%Y-%m-%d %H:%M')}, f, indent=2)
     return jsonify(ok=True, filename=fn)
 
