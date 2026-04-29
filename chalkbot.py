@@ -938,33 +938,80 @@ def export_edl():
 
 _THEMES = {
     'chalk':        ("Use WHITE, YELLOW (#FFD700), and GREEN_E on the default Manim dark background. "
-                     "Clean chalkboard aesthetic — bold strokes, clear labels."),
-    'blueprint':    ("Use BLUE_B, TEAL_B, and WHITE. Set background_color='#0a1628'. "
-                     "Technical drafting feel with grid-like precision."),
-    'oscilloscope': ("Monochrome only — use '#00FF41' (bright green) for all elements, set background_color='#050505'. "
-                     "CRT trace aesthetic: no fills, only strokes and text."),
+                     "Clean chalkboard aesthetic — bold strokes, clear labels. Stroke widths 3-5."),
+    'blueprint':    ("Use BLUE_B, TEAL_B, and WHITE on dark blue (`config.background_color = '#0a1628'`). "
+                     "Technical drafting feel. Add a faint NumberPlane(background_line_style={'stroke_opacity':0.15}) for grid."),
+    'oscilloscope': ("Monochrome only — use '#00FF41' (bright green) for all elements on near-black "
+                     "(`config.background_color = '#050505'`). CRT trace aesthetic: no fills, strokes only, "
+                     "stroke_width=2. Labels in the same green."),
 }
 _PACES = {
-    'deliberate': "Add self.wait(1) between key animation steps and self.wait(0.5) after adding labels. Let each idea land before moving on.",
-    'snappy':     "Keep waits to self.wait(0.2) maximum. Use fast transforms. Keep it tight and demo-ready.",
+    'deliberate': ("Add self.wait(1) between major animation steps and self.wait(0.5) after labels. "
+                   "Use run_time=2 for key Create/Write animations. Let each idea land. "
+                   "Total scene runtime around 15-20 seconds."),
+    'snappy':     ("Keep waits to self.wait(0.3) max. Use run_time=0.6 for most animations. "
+                   "Tight, demo-ready cadence. Total scene runtime around 8-12 seconds."),
 }
 _DETAILS = {
-    'overview':  "Conceptual only — use shapes, arrows, and text labels. No equations. Accessible to a broad audience.",
-    'detailed':  "Include MathTex equations, numerical values, labeled axes with tick marks. Engineer-level precision.",
+    'overview':  ("Conceptual only — shapes, arrows, plain Text labels (NOT MathTex). No equations. "
+                  "Accessible to a broad audience. Prefer 3-5 clear beats over many micro-steps."),
+    'detailed':  ("Include MathTex equations where they aid understanding, numerical values, "
+                  "labeled axes with tick marks via Axes(...).add_coordinates(). Engineer-level precision. "
+                  "Still keep it visually clean — equations off to the side, not crowding the diagram."),
 }
 
 _PROMPT_TEMPLATE = """\
-You are an expert Manim animation programmer creating Signal Integrity explainer videos for Keysight Technologies engineers.
+You are an expert Manim Community Edition (manim ~v0.18+) programmer creating Signal Integrity explainer animations for Keysight Technologies engineers.
 
 ## Task
-Write a complete, immediately-runnable Manim Python scene that explains:
+Write a complete, immediately-runnable Manim CE scene that explains:
 **{topic}**
 
-## Code requirements
-- First line must be: `from manim import *`
-- Define EXACTLY ONE Scene class with a descriptive PascalCase name that reflects the topic
-- No imports other than manim; no external files or assets
-- Return ONLY valid Python code — no markdown fences, no explanations, no comments
+## Hard requirements
+- First line MUST be: `from manim import *` (this also exposes `np` for numpy)
+- Define EXACTLY ONE `Scene` subclass with a descriptive PascalCase name that reflects the topic
+- No imports other than manim; no external files, fonts, images, or assets
+- Return ONLY valid Python — no markdown fences, no prose, no explanations, no comments
+- Code must run with: `manim -ql script.py SceneName` and produce an MP4 with no errors
+- End the `construct` method with `self.wait(2)` so the final frame holds before the clip ends
+
+## CRITICAL — coordinate rules (these mistakes crash at render time)
+- ALL points are 3-element arrays: `np.array([x, y, 0])` — NEVER `np.array([x, y])`
+- VMobject point arrays must have shape `(N, 3)`. Shape `(N, 2)` raises
+  `ValueError: could not broadcast input array from shape (1,2) into shape (1,3)`
+- Do NOT call `VMobject().set_points(...)` or `set_anchors_and_handles(...)` directly — use built-in mobjects instead
+- Use `axes.c2p(x, y)` (NOT `np.array([x, y])`) to get a screen point from an Axes — it returns a proper 3D point
+- Use direction constants `UP, DOWN, LEFT, RIGHT, ORIGIN, UL, UR, DL, DR, IN, OUT` instead of raw arrays
+- For custom curves use `axes.plot(lambda x: f(x), x_range=[a, b])` or
+  `ParametricFunction(lambda t: np.array([x(t), y(t), 0]), t_range=[a, b])` — never assemble point arrays by hand
+- `CubicBezier(p0, p1, p2, p3)` requires 4 explicit 3D anchor points
+
+## CRITICAL — Manim CE API rules (NOT 3b1b's manimgl)
+- Animations: `Create`, `Write`, `FadeIn`, `FadeOut`, `Transform`, `ReplacementTransform`,
+  `TransformMatchingShapes`, `Indicate`, `GrowArrow`, `GrowFromCenter`, `Uncreate`, `DrawBorderThenFill`
+- DO NOT use `ShowCreation` (renamed to `Create`), `TexMobject` (renamed to `MathTex`), `TextMobject` (renamed to `Tex`)
+- Mobjects: `Text` for plain text, `MathTex` for equations, `Tex` for full LaTeX paragraphs
+- DEFAULT to `Text` over `MathTex`/`Tex` unless an equation is essential — `Text` doesn't need a LaTeX install
+- Animating method calls: `self.play(mob.animate.shift(UP))` — NOT `self.play(mob.shift(UP))`
+- Color constants: `RED, GREEN, BLUE, YELLOW, WHITE, BLACK, GRAY, TEAL, MAROON, GOLD, PURPLE, ORANGE, PINK`
+  plus shades `BLUE_A`-`BLUE_E`, `RED_A`-`RED_E`, etc. Hex strings like `'#00FF41'` are also fine.
+- Use `VGroup(...).arrange(direction, buff=0.4)` for multi-element layouts — never hard-code positions for groups
+- Position with `.next_to(other, DIRECTION, buff=0.3)`, `.move_to(...)`, `.shift(...)`, `.to_edge(UP)`, `.to_corner(UL)`
+- Set background via `config.background_color = '#xxxxxx'` at the top of `construct` (before adding mobjects)
+
+## Layout & composition rules
+- Manim frame is ~14.2 wide × 8 tall. Keep elements within roughly x ∈ [-6.5, 6.5], y ∈ [-3.5, 3.5]
+- Title at top via `.to_edge(UP)`; main content centered or below; never let elements overlap unintentionally
+- Before introducing a new beat, `FadeOut` or `Transform` previous content — don't pile up clutter
+- For axes, use `Axes(x_range=[xmin, xmax, xstep], y_range=[ymin, ymax, ystep], x_length=8, y_length=4)` and shift if needed
+- Always pair an Axes object with axis labels using `axes.get_axis_labels(Text("t"), Text("V"))`
+
+## Robustness rules
+- Guard `lambda` functions passed to `axes.plot` against domain errors: avoid `1/x`, `log(x)`, `sqrt(x)` on x-ranges that include 0 or negatives
+- For oscillating / decaying waveforms use `np.sin`, `np.cos`, `np.exp` (numpy is `np` after `from manim import *`)
+- Prefer 3-5 clear animation beats over 15 micro-steps
+- Do NOT use `add_updater` for time-based animations unless essential — prefer explicit `Transform` between two states
+- When drawing many overlapping traces (e.g. eye diagrams), use a `VGroup` of `axes.plot(...)` calls in a loop — typically 20-40 traces is enough
 
 ## Visual style
 {theme_desc}
@@ -975,13 +1022,29 @@ Write a complete, immediately-runnable Manim Python scene that explains:
 ## Level of detail
 {detail_desc}
 
-## Signal integrity context (use accurate representations)
-Relevant concepts may include: PAM4, eye diagrams, eye margin, eye height/width, S-parameters,
-TDR/TDT, jitter (RJ/DJ/TJ), BER, impedance, insertion loss, return loss, crosstalk (NEXT/FEXT),
-FFT, ISI, equalization, CTLE, DFE, SerDes, PCIe, DDR, USB4, mask testing.
+## Signal integrity context — use accurate engineering representations
+- **PAM4**: 4 voltage levels (e.g. -3, -1, +1, +3) and 3 distinct eye openings — NOT a binary signal
+- **NRZ / PAM2 eye diagram**: overlay 25-40 short bit-period traces with small voltage/timing jitter; the eye is the open region in the center
+- **S-parameters (S11/S21)**: log-frequency x-axis (use `LogBase` axis or label ticks 1MHz, 10MHz, 100MHz, 1GHz, 10GHz); dB y-axis with NEGATIVE values for loss
+- **TDR**: x-axis = time or distance; y-axis = impedance (Ω); show step-response with reflections at impedance discontinuities
+- **Jitter**: RJ is Gaussian (bell curve), DJ is bounded/deterministic (often two delta peaks), TJ = convolution
+- **BER curves**: log Y axis from ~1e-12 to 1e-3, linear X axis (SNR or eye amplitude)
+- **Insertion loss / return loss**: dB units, negative numbers (loss is negative dB by convention)
+- **ISI**: bandwidth-limited channel smears bit transitions, closing the eye horizontally
+- **CTLE**: high-frequency boost shown as a peaking transfer function in dB vs log frequency
+- **Mask testing**: hexagonal mask polygon overlaid on the eye opening; violations = traces crossing the mask
+
+## Self-check before finalizing
+Mentally trace through the code and verify:
+1. Every coordinate is `np.array([x, y, 0])` or a direction constant — no bare `[x, y]`
+2. Every method-call animation uses `.animate` (e.g. `mob.animate.shift(UP)`)
+3. Every animation name exists in current Manim CE (no `ShowCreation`, no `TexMobject`)
+4. Every `axes.plot` lambda is safe across its `x_range` (no division by zero, no log of negatives)
+5. No mobject is positioned off-frame
+6. The scene ends with `self.wait(2)`
 
 ## Output
-Python code only. The scene class should animate clearly and render without errors.\
+Python code only.\
 """
 
 
