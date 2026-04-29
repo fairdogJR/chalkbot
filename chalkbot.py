@@ -772,16 +772,44 @@ loadSavedPrompts();
 def index():
     return render_template_string(HTML)
 
+def clean_pasted_code(code: str) -> str:
+    """Strip markdown fences and any prose accidentally pasted from chat UIs."""
+    import re
+    s = code.strip()
+    # If a fenced block exists anywhere, extract the first one
+    m = re.search(r"```(?:python|py)?\s*\n(.*?)```", s, re.DOTALL)
+    if m:
+        s = m.group(1)
+    else:
+        # Strip leading ``` even without a closing fence
+        s = re.sub(r"^```(?:python|py)?\s*\n?", "", s)
+        s = re.sub(r"\n?```\s*$", "", s)
+    return s.strip()
+
+
 @app.route('/render', methods=['POST'])
 def render():
     data    = request.json
-    code    = data.get('code', '')
+    code    = clean_pasted_code(data.get('code', ''))
     scene   = data.get('scene', 'MyScene')
     quality = data.get('quality', 'l')
     label   = data.get('label', scene)
 
     if not code.strip():
         return jsonify(error="No code provided")
+
+    # Catch obviously broken pastes BEFORE shelling out to manim
+    try:
+        import ast as _ast
+        _ast.parse(code)
+    except SyntaxError as e:
+        return jsonify(error=(
+            f"Python syntax error on line {e.lineno}: {e.msg}\n\n"
+            "If you copied from a chat UI, the paste may have lost newlines or "
+            "truncated line starts. Try copying directly from inside the chat's "
+            "code block (use its copy button), and verify the code looks like "
+            "normal Python in the editor before rendering."
+        ))
 
     job_id  = uuid.uuid4().hex[:8]
     py_file = os.path.join(SCENES_DIR, f"{job_id}.py")
@@ -971,9 +999,18 @@ Write a complete, immediately-runnable Manim CE scene that explains:
 - First line MUST be: `from manim import *` (this also exposes `np` for numpy)
 - Define EXACTLY ONE `Scene` subclass with a descriptive PascalCase name that reflects the topic
 - No imports other than manim; no external files, fonts, images, or assets
-- Return ONLY valid Python — no markdown fences, no prose, no explanations, no comments
 - Code must run with: `manim -ql script.py SceneName` and produce an MP4 with no errors
 - End the `construct` method with `self.wait(2)` so the final frame holds before the clip ends
+
+## Output formatting (CRITICAL — copy-paste robustness)
+- Wrap the ENTIRE response in a single fenced code block: open with ```python on its own line and close with ``` on its own line
+- Output NOTHING outside the fences — no prose before, no explanation after
+- Use STANDARD Python formatting:
+  - One statement per line — NEVER collapse multiple statements onto a single line
+  - 4-space indentation, never tabs
+  - One blank line between method definitions
+  - Line breaks after `:` for class/def/if/for/while bodies
+- Do NOT minify, do NOT one-line, do NOT strip whitespace. The user will copy this directly into a code editor.
 
 ## CRITICAL — coordinate rules (these mistakes crash at render time)
 - ALL points are 3-element arrays: `np.array([x, y, 0])` — NEVER `np.array([x, y])`
@@ -1042,9 +1079,8 @@ Mentally trace through the code and verify:
 4. Every `axes.plot` lambda is safe across its `x_range` (no division by zero, no log of negatives)
 5. No mobject is positioned off-frame
 6. The scene ends with `self.wait(2)`
-
-## Output
-Python code only.\
+7. The code is properly formatted with one statement per line and 4-space indentation
+8. The output is wrapped in a single ```python ... ``` fenced block with nothing outside it\
 """
 
 
