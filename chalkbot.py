@@ -1,6 +1,11 @@
 import subprocess, os, sys, uuid, glob, json
 from datetime import datetime
 from flask import Flask, request, jsonify, send_file, render_template_string, Response
+try:
+    import anthropic as _anthropic
+    _ANTHROPIC_OK = True
+except ImportError:
+    _ANTHROPIC_OK = False
 
 app = Flask(__name__)
 SCENES_DIR = "/home/tim/chalkbot/scenes"
@@ -132,6 +137,35 @@ select:hover { border-color: #3a3a3a; }
 .btn-danger:hover { border-color: var(--red); background: #f0604011; }
 .btn-sm { padding: 4px 10px; font-size: 11px; border-radius: 4px; }
 
+/* ── Agent panel ── */
+.agent-panel {
+  background: #111; border: 1px solid #2a2a2a;
+  border-radius: 8px; padding: 16px 18px; margin-bottom: 22px;
+}
+.agent-header {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
+}
+.agent-header h2 { margin: 0; color: var(--yellow); font-size: 12px; letter-spacing: 1px; }
+.agent-badge {
+  background: #1a2a1a; color: var(--green); border: 1px solid #2a4a2a;
+  font-size: 10px; padding: 1px 7px; border-radius: 10px; letter-spacing: .5px;
+}
+.agent-prompt {
+  width: 100%; height: 72px; background: var(--bg2); color: var(--light);
+  border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px;
+  font-family: monospace; font-size: 13px; resize: none; transition: border-color .2s;
+  line-height: 1.5;
+}
+.agent-prompt:focus { outline: none; border-color: #444; }
+.agent-prompt::placeholder { color: #3a3a3a; }
+.agent-controls {
+  display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;
+}
+.agent-controls select { flex: 1; min-width: 110px; font-size: 12px; padding: 6px 10px; }
+#agent-btn { min-width: 110px; }
+#agent-status { font-size: 12px; color: var(--gray); margin-top: 8px; min-height: 16px; }
+#agent-status.err { color: var(--red); }
+
 .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-top: 14px; }
 .col { display: flex; flex-direction: column; }
 .col-grow { flex: 1; min-width: 140px; }
@@ -253,7 +287,8 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
   <div class="modal">
     <button class="modal-close" onclick="closeHelp()">✕</button>
     <h3>⚡ Chalkbot Help</h3>
-    <p><b style="color:var(--light)">Slate code:</b> Paste a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
+    <p><b style="color:var(--light)">Agent:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, and detail level, then hit Generate. Claude Opus 4.7 writes the Manim code directly into the editor.</p>
+    <p><b style="color:var(--light)">Slate code:</b> Paste or generate a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
     <p><b style="color:var(--light)">Storyboard:</b> Each rendered clip appears below. Click any row to load its code back into the editor. Hover to reveal Play, Download, Delete.</p>
     <p><b style="color:var(--light)">Slates:</b> A Slate saves the entire session including all code. Load a Slate to restore storyboard and auto-load the first clip's code.</p>
     <p><b style="color:var(--light)">DaVinci Export:</b> Exports an EDL with named sections and timecodes. Import via <kbd>File → Import Timeline → EDL</kbd>.</p>
@@ -287,6 +322,32 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
 
 <main>
   <div class="panel-left">
+
+    <div class="agent-panel">
+      <div class="agent-header">
+        <h2>AGENT</h2>
+        <span class="agent-badge">Claude Opus 4.7</span>
+      </div>
+      <textarea id="agent-prompt" class="agent-prompt"
+        placeholder="Describe what you want to explain — e.g. &quot;PAM4 eye diagram showing how noise closes the eye&quot;"></textarea>
+      <div class="agent-controls">
+        <select id="agent-theme" data-tip="Visual style">
+          <option value="chalk">Chalk (default)</option>
+          <option value="blueprint">Blueprint</option>
+          <option value="oscilloscope">Oscilloscope</option>
+        </select>
+        <select id="agent-pace" data-tip="Animation speed">
+          <option value="deliberate">Deliberate</option>
+          <option value="snappy">Snappy</option>
+        </select>
+        <select id="agent-detail" data-tip="Level of detail">
+          <option value="overview">Overview</option>
+          <option value="detailed">Detailed</option>
+        </select>
+        <button id="agent-btn" class="btn btn-primary" onclick="doGenerate()">⚡ Generate</button>
+      </div>
+      <div id="agent-status"></div>
+    </div>
 
     <div class="code-header">
       <label>Slate code:</label>
@@ -587,6 +648,64 @@ async function deleteSlate(filename) {
   await loadSlates();
 }
 
+// ── Agent generate ───────────────────────────────────────────────────────────
+async function doGenerate() {
+  const prompt = document.getElementById('agent-prompt').value.trim();
+  if (!prompt) { document.getElementById('agent-status').textContent = 'Enter a description first.'; return; }
+
+  const btn    = document.getElementById('agent-btn');
+  const status = document.getElementById('agent-status');
+  const ta     = document.getElementById('code');
+
+  btn.disabled  = true;
+  btn.innerHTML = '<span class="spinner"></span> Generating…';
+  status.className = '';
+  status.innerHTML = '';
+  ta.value = '';
+
+  try {
+    const res = await fetch('/agent/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        prompt,
+        theme:  document.getElementById('agent-theme').value,
+        pace:   document.getElementById('agent-pace').value,
+        detail: document.getElementById('agent-detail').value,
+      })
+    });
+
+    const reader  = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, {stream: true});
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const d = JSON.parse(line.slice(6));
+        if (d.error) { status.className = 'err'; status.textContent = '❌ ' + d.error; break; }
+        if (d.chunk)  ta.value += d.chunk;
+      }
+    }
+
+    // Strip accidental markdown fences
+    ta.value = ta.value.replace(/^```python\s*/i, '').replace(/```\s*$/,'').trim();
+    ta.dispatchEvent(new Event('input'));
+    status.textContent = ta.value ? '✅ Code ready — review, then hit Render.' : '';
+  } catch(e) {
+    status.className = 'err';
+    status.textContent = '❌ ' + e.message;
+  } finally {
+    btn.disabled  = false;
+    btn.innerHTML = '⚡ Generate';
+  }
+}
+
 // ── Help ─────────────────────────────────────────────────────────────────────
 function openHelp()  { document.getElementById('help-modal').classList.add('open'); }
 function closeHelp() { document.getElementById('help-modal').classList.remove('open'); }
@@ -767,6 +886,83 @@ def export_edl():
     return Response("\n".join(lines), mimetype='text/plain',
                     headers={"Content-Disposition":
                              "attachment; filename=chalkbot_session.edl"})
+
+_AGENT_SYSTEM = """\
+You are an expert Manim animation programmer who creates Signal Integrity explainer videos \
+for Keysight Technologies engineers.
+
+Generate complete, immediately-runnable Manim Python code. Rules:
+- First line: from manim import *
+- Define EXACTLY ONE Scene class with a descriptive PascalCase name matching the topic
+- No imports beyond manim; no external files
+- Return ONLY valid Python code — no markdown fences, no prose, no comments
+
+Signal integrity concepts you understand: PAM4, eye diagrams, S-parameters, TDR/TDT, \
+jitter, BER, impedance, insertion loss, return loss, crosstalk, FFT, eye margins, SerDes, \
+PCIe, DDR, USB4, ISI, equalization, CTLE, DFE.
+"""
+
+_THEMES = {
+    'chalk':        ("colors: WHITE, YELLOW (#FFD700), GREEN_E on the default Manim dark background. "
+                     "Clean chalkboard aesthetic — bold strokes, clear labels."),
+    'blueprint':    ("colors: BLUE_B, TEAL_B, WHITE on a very dark navy background (set background_color='#0a1628'). "
+                     "Technical drafting feel with grid-like precision."),
+    'oscilloscope': ("monochrome — use only '#00FF41' (bright green) for all elements on '#050505' background "
+                     "(set background_color='#050505'). CRT trace aesthetic, no fills, only strokes and text."),
+}
+_PACES  = {
+    'deliberate': "Add self.wait(1) between key steps and self.wait(0.5) after labels. Let each idea breathe.",
+    'snappy':     "Minimal waits (self.wait(0.3) max). Fast FadeIn/FadeOut. Efficient, demo-ready pacing.",
+}
+_DETAILS = {
+    'overview':  "Conceptual only — shapes, arrows, labels, no equations. Accessible to a broad audience.",
+    'detailed':  "Include MathTex equations, numerical values, axis ticks. Engineer-level precision.",
+}
+
+
+@app.route('/agent/generate', methods=['POST'])
+def agent_generate():
+    if not _ANTHROPIC_OK:
+        return jsonify(error="anthropic package not installed — run: pip install anthropic"), 500
+
+    data   = request.json or {}
+    prompt = data.get('prompt', '').strip()
+    theme  = data.get('theme',  'chalk')
+    pace   = data.get('pace',   'deliberate')
+    detail = data.get('detail', 'overview')
+
+    if not prompt:
+        return jsonify(error="No prompt provided"), 400
+
+    style_block = (
+        f"THEME — {theme}: {_THEMES.get(theme, _THEMES['chalk'])}\n"
+        f"PACING — {pace}: {_PACES.get(pace, _PACES['deliberate'])}\n"
+        f"DETAIL — {detail}: {_DETAILS.get(detail, _DETAILS['overview'])}"
+    )
+
+    def stream():
+        try:
+            client = _anthropic.Anthropic()
+            with client.messages.stream(
+                model="claude-opus-4-7",
+                max_tokens=4096,
+                thinking={"type": "adaptive"},
+                system=[
+                    {"type": "text", "text": _AGENT_SYSTEM,
+                     "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": style_block},
+                ],
+                messages=[{"role": "user", "content": prompt}],
+            ) as s:
+                for text in s.text_stream:
+                    yield f"data: {json.dumps({'chunk': text})}\n\n"
+            yield 'data: {"done":true}\n\n'
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+    return Response(stream(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=7800, debug=False)
