@@ -1,21 +1,17 @@
 import subprocess, os, sys, uuid, glob, json
 from datetime import datetime
 from flask import Flask, request, jsonify, send_file, render_template_string, Response
-try:
-    import anthropic as _anthropic
-    _ANTHROPIC_OK = True
-except ImportError:
-    _ANTHROPIC_OK = False
 
 app = Flask(__name__)
-SCENES_DIR = "/home/tim/chalkbot/scenes"
-MEDIA_DIR  = "/home/tim/chalkbot/media"
-SLATES_DIR = "/home/tim/chalkbot/slates"
+SCENES_DIR  = "/home/tim/chalkbot/scenes"
+MEDIA_DIR   = "/home/tim/chalkbot/media"
+SLATES_DIR  = "/home/tim/chalkbot/slates"
+PROMPTS_DIR = "/home/tim/chalkbot/prompts"
 
 # Resolve manim from the same Python environment running this server
 _manim_candidate = os.path.join(os.path.dirname(sys.executable), 'manim')
 MANIM = _manim_candidate if os.path.exists(_manim_candidate) else 'manim'
-for d in [SCENES_DIR, MEDIA_DIR, SLATES_DIR]:
+for d in [SCENES_DIR, MEDIA_DIR, SLATES_DIR, PROMPTS_DIR]:
     os.makedirs(d, exist_ok=True)
 
 def load_session():
@@ -137,34 +133,49 @@ select:hover { border-color: #3a3a3a; }
 .btn-danger:hover { border-color: var(--red); background: #f0604011; }
 .btn-sm { padding: 4px 10px; font-size: 11px; border-radius: 4px; }
 
-/* ── Agent panel ── */
-.agent-panel {
+/* ── Prompt helper panel ── */
+.ph-panel {
   background: #111; border: 1px solid #2a2a2a;
   border-radius: 8px; padding: 16px 18px; margin-bottom: 22px;
 }
-.agent-header {
-  display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
-}
-.agent-header h2 { margin: 0; color: var(--yellow); font-size: 12px; letter-spacing: 1px; }
-.agent-badge {
-  background: #1a2a1a; color: var(--green); border: 1px solid #2a4a2a;
-  font-size: 10px; padding: 1px 7px; border-radius: 10px; letter-spacing: .5px;
-}
-.agent-prompt {
-  width: 100%; height: 72px; background: var(--bg2); color: var(--light);
-  border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px;
+.ph-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.ph-header h2 { margin: 0; font-size: 12px; letter-spacing: 1px; }
+.ph-topic {
+  width: 100%; height: 60px; background: var(--bg2); color: var(--light);
+  border: 1px solid var(--border); border-radius: 6px; padding: 9px 12px;
   font-family: monospace; font-size: 13px; resize: none; transition: border-color .2s;
   line-height: 1.5;
 }
-.agent-prompt:focus { outline: none; border-color: #444; }
-.agent-prompt::placeholder { color: #3a3a3a; }
-.agent-controls {
+.ph-topic:focus { outline: none; border-color: #444; }
+.ph-topic::placeholder { color: #3a3a3a; }
+.ph-controls {
   display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;
 }
-.agent-controls select { flex: 1; min-width: 110px; font-size: 12px; padding: 6px 10px; }
-#agent-btn { min-width: 110px; }
-#agent-status { font-size: 12px; color: var(--gray); margin-top: 8px; min-height: 16px; }
-#agent-status.err { color: var(--red); }
+.ph-controls select { flex: 1; min-width: 100px; font-size: 12px; padding: 6px 10px; }
+.ph-out-wrap { position: relative; margin-top: 12px; display: none; }
+#ph-out {
+  width: 100%; height: 220px; background: #0a0a0a; color: #aaa;
+  border: 1px solid var(--border); border-radius: 6px; padding: 12px;
+  font-family: monospace; font-size: 11px; resize: vertical; line-height: 1.6;
+}
+.ph-copy-btn {
+  position: absolute; top: 8px; right: 8px;
+  background: var(--bg3); border: 1px solid var(--border); color: var(--yellow);
+  border-radius: 4px; padding: 4px 12px; font-size: 11px; cursor: pointer;
+  font-family: monospace; transition: all .2s;
+}
+.ph-copy-btn:hover { background: var(--yellow); color: #000; }
+.ph-save-row { display: flex; gap: 8px; margin-top: 8px; }
+.ph-save-row input { flex: 1; font-size: 12px; padding: 5px 9px; }
+.ph-saved-list { margin-top: 12px; }
+.ph-saved-item {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 5px; padding: 7px 10px; margin-bottom: 5px; transition: all .2s;
+}
+.ph-saved-item:hover { border-color: #3a3a3a; }
+.ph-saved-name { flex: 1; color: var(--yellow); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph-saved-topic { color: #555; font-size: 11px; flex: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-top: 14px; }
 .col { display: flex; flex-direction: column; }
@@ -287,8 +298,8 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
   <div class="modal">
     <button class="modal-close" onclick="closeHelp()">✕</button>
     <h3>⚡ Chalkbot Help</h3>
-    <p><b style="color:var(--light)">Agent:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, and detail level, then hit Generate. Claude Opus 4.7 writes the Manim code directly into the editor.</p>
-    <p><b style="color:var(--light)">Slate code:</b> Paste or generate a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
+    <p><b style="color:var(--light)">Prompt Helper:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, and detail level, then hit Build Prompt. Copy the result and paste it into Claude.ai — Claude writes the Manim code for you. Save favourite prompts to reload them later.</p>
+    <p><b style="color:var(--light)">Slate code:</b> Paste a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
     <p><b style="color:var(--light)">Storyboard:</b> Each rendered clip appears below. Click any row to load its code back into the editor. Hover to reveal Play, Download, Delete.</p>
     <p><b style="color:var(--light)">Slates:</b> A Slate saves the entire session including all code. Load a Slate to restore storyboard and auto-load the first clip's code.</p>
     <p><b style="color:var(--light)">DaVinci Export:</b> Exports an EDL with named sections and timecodes. Import via <kbd>File → Import Timeline → EDL</kbd>.</p>
@@ -323,30 +334,39 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
 <main>
   <div class="panel-left">
 
-    <div class="agent-panel">
-      <div class="agent-header">
-        <h2>AGENT</h2>
-        <span class="agent-badge">Claude Opus 4.7</span>
+    <div class="ph-panel">
+      <div class="ph-header">
+        <h2>Prompt Helper</h2>
       </div>
-      <textarea id="agent-prompt" class="agent-prompt"
-        placeholder="Describe what you want to explain — e.g. &quot;PAM4 eye diagram showing how noise closes the eye&quot;"></textarea>
-      <div class="agent-controls">
-        <select id="agent-theme" data-tip="Visual style">
-          <option value="chalk">Chalk (default)</option>
+      <textarea id="ph-topic" class="ph-topic"
+        placeholder="What do you want to explain? e.g. PAM4 eye diagram showing how noise closes the eye"></textarea>
+      <div class="ph-controls">
+        <select id="ph-theme" data-tip="Visual style">
+          <option value="chalk">Chalk</option>
           <option value="blueprint">Blueprint</option>
           <option value="oscilloscope">Oscilloscope</option>
         </select>
-        <select id="agent-pace" data-tip="Animation speed">
+        <select id="ph-pace" data-tip="Animation pacing">
           <option value="deliberate">Deliberate</option>
           <option value="snappy">Snappy</option>
         </select>
-        <select id="agent-detail" data-tip="Level of detail">
+        <select id="ph-detail" data-tip="Level of detail">
           <option value="overview">Overview</option>
           <option value="detailed">Detailed</option>
         </select>
-        <button id="agent-btn" class="btn btn-primary" onclick="doGenerate()">⚡ Generate</button>
+        <button class="btn btn-primary btn-sm" onclick="buildPrompt()" data-tip="Build prompt to copy into Claude">Build Prompt</button>
       </div>
-      <div id="agent-status"></div>
+
+      <div class="ph-out-wrap" id="ph-out-wrap">
+        <textarea id="ph-out" readonly></textarea>
+        <button class="ph-copy-btn" onclick="copyPrompt()" id="ph-copy-btn">Copy</button>
+        <div class="ph-save-row">
+          <input type="text" id="ph-save-name" placeholder="Save as… (optional name)">
+          <button class="btn btn-sec btn-sm" onclick="savePrompt()">Save</button>
+        </div>
+      </div>
+
+      <div class="ph-saved-list" id="ph-saved-list"></div>
     </div>
 
     <div class="code-header">
@@ -648,62 +668,88 @@ async function deleteSlate(filename) {
   await loadSlates();
 }
 
-// ── Agent generate ───────────────────────────────────────────────────────────
-async function doGenerate() {
-  const prompt = document.getElementById('agent-prompt').value.trim();
-  if (!prompt) { document.getElementById('agent-status').textContent = 'Enter a description first.'; return; }
+// ── Prompt Helper ────────────────────────────────────────────────────────────
+async function buildPrompt() {
+  const topic  = document.getElementById('ph-topic').value.trim();
+  if (!topic) { alert('Enter a topic first.'); return; }
 
-  const btn    = document.getElementById('agent-btn');
-  const status = document.getElementById('agent-status');
-  const ta     = document.getElementById('code');
+  const res  = await fetch('/prompt/build', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      topic,
+      theme:  document.getElementById('ph-theme').value,
+      pace:   document.getElementById('ph-pace').value,
+      detail: document.getElementById('ph-detail').value,
+    })
+  });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
 
-  btn.disabled  = true;
-  btn.innerHTML = '<span class="spinner"></span> Generating…';
-  status.className = '';
-  status.innerHTML = '';
-  ta.value = '';
+  document.getElementById('ph-out').value = data.prompt;
+  document.getElementById('ph-out-wrap').style.display = 'block';
+  document.getElementById('ph-copy-btn').textContent = 'Copy';
+}
 
-  try {
-    const res = await fetch('/agent/generate', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        prompt,
-        theme:  document.getElementById('agent-theme').value,
-        pace:   document.getElementById('agent-pace').value,
-        detail: document.getElementById('agent-detail').value,
-      })
-    });
+function copyPrompt() {
+  const ta  = document.getElementById('ph-out');
+  const btn = document.getElementById('ph-copy-btn');
+  navigator.clipboard.writeText(ta.value).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
 
-    const reader  = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
+async function savePrompt() {
+  const topic = document.getElementById('ph-topic').value.trim();
+  const name  = document.getElementById('ph-save-name').value.trim() || topic.slice(0, 40);
+  if (!topic) { alert('Build a prompt first.'); return; }
+  await fetch('/prompts/save', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      name, topic,
+      theme:  document.getElementById('ph-theme').value,
+      pace:   document.getElementById('ph-pace').value,
+      detail: document.getElementById('ph-detail').value,
+    })
+  });
+  document.getElementById('ph-save-name').value = '';
+  await loadSavedPrompts();
+}
 
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, {stream: true});
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const d = JSON.parse(line.slice(6));
-        if (d.error) { status.className = 'err'; status.textContent = '❌ ' + d.error; break; }
-        if (d.chunk)  ta.value += d.chunk;
-      }
-    }
+async function loadSavedPrompts() {
+  const res  = await fetch('/prompts');
+  const list = await res.json();
+  const el   = document.getElementById('ph-saved-list');
+  if (!list.length) { el.innerHTML = ''; return; }
+  el.innerHTML = [...list].reverse().map(p => `
+    <div class="ph-saved-item">
+      <span class="ph-saved-name">${escHtml(p.name)}</span>
+      <span class="ph-saved-topic">${escHtml(p.topic)}</span>
+      <button class="ic-btn" onclick="loadSavedPrompt(${JSON.stringify(escHtml(p.filename))})" data-tip="Load this prompt">Load</button>
+      <button class="ic-btn del" onclick="deleteSavedPrompt(${JSON.stringify(escHtml(p.filename))})" data-tip="Delete">✕</button>
+    </div>`).join('');
+}
 
-    // Strip accidental markdown fences
-    ta.value = ta.value.replace(/^```python\s*/i, '').replace(/```\s*$/,'').trim();
-    ta.dispatchEvent(new Event('input'));
-    status.textContent = ta.value ? '✅ Code ready — review, then hit Render.' : '';
-  } catch(e) {
-    status.className = 'err';
-    status.textContent = '❌ ' + e.message;
-  } finally {
-    btn.disabled  = false;
-    btn.innerHTML = '⚡ Generate';
-  }
+async function loadSavedPrompt(filename) {
+  const res  = await fetch('/prompts');
+  const list = await res.json();
+  const p    = list.find(x => x.filename === filename);
+  if (!p) return;
+  document.getElementById('ph-topic').value  = p.topic  || '';
+  document.getElementById('ph-theme').value  = p.theme  || 'chalk';
+  document.getElementById('ph-pace').value   = p.pace   || 'deliberate';
+  document.getElementById('ph-detail').value = p.detail || 'overview';
+  await buildPrompt();
+}
+
+async function deleteSavedPrompt(filename) {
+  await fetch('/prompts/delete', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({filename})
+  });
+  await loadSavedPrompts();
 }
 
 // ── Help ─────────────────────────────────────────────────────────────────────
@@ -714,6 +760,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeHelp();
 // ── Init ─────────────────────────────────────────────────────────────────────
 loadStoryboard();
 loadSlates();
+loadSavedPrompts();
 </script>
 </body>
 </html>
@@ -887,81 +934,122 @@ def export_edl():
                     headers={"Content-Disposition":
                              "attachment; filename=chalkbot_session.edl"})
 
-_AGENT_SYSTEM = """\
-You are an expert Manim animation programmer who creates Signal Integrity explainer videos \
-for Keysight Technologies engineers.
-
-Generate complete, immediately-runnable Manim Python code. Rules:
-- First line: from manim import *
-- Define EXACTLY ONE Scene class with a descriptive PascalCase name matching the topic
-- No imports beyond manim; no external files
-- Return ONLY valid Python code — no markdown fences, no prose, no comments
-
-Signal integrity concepts you understand: PAM4, eye diagrams, S-parameters, TDR/TDT, \
-jitter, BER, impedance, insertion loss, return loss, crosstalk, FFT, eye margins, SerDes, \
-PCIe, DDR, USB4, ISI, equalization, CTLE, DFE.
-"""
+# ── Prompt Helper ─────────────────────────────────────────────────────────────
 
 _THEMES = {
-    'chalk':        ("colors: WHITE, YELLOW (#FFD700), GREEN_E on the default Manim dark background. "
+    'chalk':        ("Use WHITE, YELLOW (#FFD700), and GREEN_E on the default Manim dark background. "
                      "Clean chalkboard aesthetic — bold strokes, clear labels."),
-    'blueprint':    ("colors: BLUE_B, TEAL_B, WHITE on a very dark navy background (set background_color='#0a1628'). "
+    'blueprint':    ("Use BLUE_B, TEAL_B, and WHITE. Set background_color='#0a1628'. "
                      "Technical drafting feel with grid-like precision."),
-    'oscilloscope': ("monochrome — use only '#00FF41' (bright green) for all elements on '#050505' background "
-                     "(set background_color='#050505'). CRT trace aesthetic, no fills, only strokes and text."),
+    'oscilloscope': ("Monochrome only — use '#00FF41' (bright green) for all elements, set background_color='#050505'. "
+                     "CRT trace aesthetic: no fills, only strokes and text."),
 }
-_PACES  = {
-    'deliberate': "Add self.wait(1) between key steps and self.wait(0.5) after labels. Let each idea breathe.",
-    'snappy':     "Minimal waits (self.wait(0.3) max). Fast FadeIn/FadeOut. Efficient, demo-ready pacing.",
+_PACES = {
+    'deliberate': "Add self.wait(1) between key animation steps and self.wait(0.5) after adding labels. Let each idea land before moving on.",
+    'snappy':     "Keep waits to self.wait(0.2) maximum. Use fast transforms. Keep it tight and demo-ready.",
 }
 _DETAILS = {
-    'overview':  "Conceptual only — shapes, arrows, labels, no equations. Accessible to a broad audience.",
-    'detailed':  "Include MathTex equations, numerical values, axis ticks. Engineer-level precision.",
+    'overview':  "Conceptual only — use shapes, arrows, and text labels. No equations. Accessible to a broad audience.",
+    'detailed':  "Include MathTex equations, numerical values, labeled axes with tick marks. Engineer-level precision.",
 }
 
+_PROMPT_TEMPLATE = """\
+You are an expert Manim animation programmer creating Signal Integrity explainer videos for Keysight Technologies engineers.
 
-@app.route('/agent/generate', methods=['POST'])
-def agent_generate():
-    if not _ANTHROPIC_OK:
-        return jsonify(error="anthropic package not installed — run: pip install anthropic"), 500
+## Task
+Write a complete, immediately-runnable Manim Python scene that explains:
+**{topic}**
 
+## Code requirements
+- First line must be: `from manim import *`
+- Define EXACTLY ONE Scene class with a descriptive PascalCase name that reflects the topic
+- No imports other than manim; no external files or assets
+- Return ONLY valid Python code — no markdown fences, no explanations, no comments
+
+## Visual style
+{theme_desc}
+
+## Pacing
+{pace_desc}
+
+## Level of detail
+{detail_desc}
+
+## Signal integrity context (use accurate representations)
+Relevant concepts may include: PAM4, eye diagrams, eye margin, eye height/width, S-parameters,
+TDR/TDT, jitter (RJ/DJ/TJ), BER, impedance, insertion loss, return loss, crosstalk (NEXT/FEXT),
+FFT, ISI, equalization, CTLE, DFE, SerDes, PCIe, DDR, USB4, mask testing.
+
+## Output
+Python code only. The scene class should animate clearly and render without errors.\
+"""
+
+
+def build_prompt_text(topic, theme, pace, detail):
+    return _PROMPT_TEMPLATE.format(
+        topic=topic,
+        theme_desc=_THEMES.get(theme, _THEMES['chalk']),
+        pace_desc=_PACES.get(pace, _PACES['deliberate']),
+        detail_desc=_DETAILS.get(detail, _DETAILS['overview']),
+    )
+
+
+def list_saved_prompts():
+    out = []
+    for fn in sorted(glob.glob(os.path.join(PROMPTS_DIR, '*.json'))):
+        with open(fn) as f:
+            d = json.load(f)
+        out.append({
+            'filename': os.path.basename(fn),
+            'name':     d.get('name', 'Untitled'),
+            'topic':    d.get('topic', ''),
+            'created':  d.get('created', ''),
+        })
+    return out
+
+
+@app.route('/prompt/build', methods=['POST'])
+def prompt_build():
     data   = request.json or {}
-    prompt = data.get('prompt', '').strip()
+    topic  = data.get('topic', '').strip()
     theme  = data.get('theme',  'chalk')
     pace   = data.get('pace',   'deliberate')
     detail = data.get('detail', 'overview')
+    if not topic:
+        return jsonify(error="No topic provided"), 400
+    return jsonify(prompt=build_prompt_text(topic, theme, pace, detail))
 
-    if not prompt:
-        return jsonify(error="No prompt provided"), 400
 
-    style_block = (
-        f"THEME — {theme}: {_THEMES.get(theme, _THEMES['chalk'])}\n"
-        f"PACING — {pace}: {_PACES.get(pace, _PACES['deliberate'])}\n"
-        f"DETAIL — {detail}: {_DETAILS.get(detail, _DETAILS['overview'])}"
-    )
+@app.route('/prompts')
+def prompts_list():
+    return jsonify(list_saved_prompts())
 
-    def stream():
-        try:
-            client = _anthropic.Anthropic()
-            with client.messages.stream(
-                model="claude-opus-4-7",
-                max_tokens=4096,
-                thinking={"type": "adaptive"},
-                system=[
-                    {"type": "text", "text": _AGENT_SYSTEM,
-                     "cache_control": {"type": "ephemeral"}},
-                    {"type": "text", "text": style_block},
-                ],
-                messages=[{"role": "user", "content": prompt}],
-            ) as s:
-                for text in s.text_stream:
-                    yield f"data: {json.dumps({'chunk': text})}\n\n"
-            yield 'data: {"done":true}\n\n'
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
-    return Response(stream(), mimetype='text/event-stream',
-                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+@app.route('/prompts/save', methods=['POST'])
+def prompts_save():
+    data   = request.json or {}
+    name   = data.get('name', 'Untitled').strip()
+    topic  = data.get('topic', '').strip()
+    theme  = data.get('theme',  'chalk')
+    pace   = data.get('pace',   'deliberate')
+    detail = data.get('detail', 'overview')
+    slug   = name.lower().replace(' ', '_')[:32]
+    ts     = datetime.now().strftime('%Y%m%d_%H%M%S')
+    fn     = f"{slug}_{ts}.json"
+    with open(os.path.join(PROMPTS_DIR, fn), 'w') as f:
+        json.dump({'name': name, 'topic': topic, 'theme': theme,
+                   'pace': pace, 'detail': detail,
+                   'created': datetime.now().strftime('%Y-%m-%d %H:%M')}, f, indent=2)
+    return jsonify(ok=True, filename=fn)
+
+
+@app.route('/prompts/delete', methods=['POST'])
+def prompts_delete():
+    fn   = (request.json or {}).get('filename', '')
+    path = os.path.join(PROMPTS_DIR, fn)
+    if os.path.exists(path):
+        os.remove(path)
+    return jsonify(ok=True)
 
 
 if __name__ == '__main__':
