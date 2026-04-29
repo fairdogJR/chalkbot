@@ -302,8 +302,17 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
     <p><b style="color:var(--light)">Slate code:</b> Paste a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
     <p><b style="color:var(--light)">Storyboard:</b> Each rendered clip appears below. Click any row to load its code back into the editor. Hover to reveal Play, Download, Delete.</p>
     <p><b style="color:var(--light)">Slates:</b> A Slate saves the entire session including all code. Load a Slate to restore storyboard and auto-load the first clip's code.</p>
-    <p><b style="color:var(--light)">DaVinci Export:</b> Exports an EDL with named sections and timecodes. Import via <kbd>File → Import Timeline → EDL</kbd>.</p>
-    <p><b style="color:var(--light)">Quality:</b> Low = fast iteration. High = final render.</p>
+    <p><b style="color:var(--light)">Quality:</b> Low (15 fps), Medium (30 fps), High (60 fps). Match your timeline fps when possible.</p>
+
+    <h3 style="margin-top:24px;font-size:16px">📽 DaVinci Resolve Import</h3>
+    <p>Pick the EDL fps to match your project, hit <b>Export DaVinci EDL</b>, then in Resolve:</p>
+    <p style="margin-left:12px">1. Open or create a project. Set <b>Project Settings → Master Settings → Timeline frame rate</b> to match the EDL fps you exported (default <b>30</b>).</p>
+    <p style="margin-left:12px">2. Switch to the <b>Edit</b> page.</p>
+    <p style="margin-left:12px">3. Right-click in the Media Pool → <b>Timelines → Import → Pre-Conformed EDL</b>… (or <kbd>File → Import → Timeline → Pre-Conformed EDL</kbd>)</p>
+    <p style="margin-left:12px">4. Select <code>chalkbot_session.edl</code> from your Downloads folder.</p>
+    <p style="margin-left:12px">5. In the dialog: set <b>Standard FPS</b> to the same value, check <b>Automatically import source clips into media pool</b>, click <b>OK</b>.</p>
+    <p style="margin-left:12px">6. Resolve auto-imports the MP4s from <code>~/chalkbot/media/</code> via the embedded SOURCE FILE paths and lays them on V1 with correct durations and your section labels as comments.</p>
+    <p style="color:#888;font-size:12px;margin-top:8px">⚠ If clips show offline: in the Media Pool, right-click → <b>Relink Selected Clips</b> and point at <code>~/chalkbot/media</code>. This happens if the EDL is moved to a different machine.</p>
   </div>
 </div>
 
@@ -409,6 +418,13 @@ class MyScene(Scene):
     <div id="storyboard"></div>
 
     <div class="row" style="margin-top:16px">
+      <select id="edl-fps" data-tip="Timeline framerate — match this to your DaVinci project setting" style="width:auto;min-width:90px">
+        <option value="24">24 fps</option>
+        <option value="25">25 fps</option>
+        <option value="30" selected>30 fps</option>
+        <option value="50">50 fps</option>
+        <option value="60">60 fps</option>
+      </select>
       <button class="btn btn-sec"    onclick="exportEDL()"    data-tip="Download EDL for DaVinci Resolve">⬇ Export DaVinci EDL</button>
       <button class="btn btn-danger" onclick="clearSession()" data-tip="Clear current storyboard">✕ Clear Storyboard</button>
     </div>
@@ -599,7 +615,8 @@ function playClip(idx) {
 
 // ── EDL Export ───────────────────────────────────────────────────────────────
 async function exportEDL() {
-  const res  = await fetch('/export/edl');
+  const fps  = document.getElementById('edl-fps').value;
+  const res  = await fetch('/export/edl?fps=' + encodeURIComponent(fps));
   const text = await res.text();
   const out  = document.getElementById('edl-out');
   out.textContent = text;
@@ -936,29 +953,59 @@ def slates_delete():
 
 @app.route('/export/edl')
 def export_edl():
-    session  = load_session()
-    fps      = 24
-    lines    = ["TITLE: Chalkbot Session", "FCM: NON-DROP FRAME", ""]
-    tc_start = 0
+    session = load_session()
 
-    for i, clip in enumerate(session):
-        dur_frames = int(clip['duration'] * fps)
-        tc_end     = tc_start + dur_frames
+    # Timeline framerate: 24, 25, 30 are safe Resolve defaults. 30 is standard for web/explainer.
+    try:
+        fps = int(request.args.get('fps', 30))
+    except (TypeError, ValueError):
+        fps = 30
+    if fps not in (24, 25, 30, 50, 60):
+        fps = 30
 
-        def tc(f):
-            h = f//(fps*3600); f %= fps*3600
-            m = f//(fps*60);   f %= fps*60
-            s = f//fps;        r = f % fps
-            return f"{h:02d}:{m:02d}:{s:02d}:{r:02d}"
+    def tc(frames: int) -> str:
+        h = (frames // (fps * 3600)) % 24
+        m = (frames // (fps * 60))   % 60
+        s = (frames // fps)          % 60
+        f =  frames % fps
+        return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
 
-        lines.append(f"{i+1:03d}  AX       V     C        "
-                     f"{tc(0)} {tc(dur_frames)} {tc(tc_start)} {tc(tc_end)}")
+    lines = ["TITLE: Chalkbot Session", "FCM: NON-DROP FRAME", ""]
+
+    # Record TC starts at 01:00:00:00 (industry convention — leaves room for pre-roll)
+    rec_pos    = fps * 3600
+    event_num  = 0
+
+    for clip in session:
+        # Skip orphaned entries (mp4 deleted from disk) — would cause offline clips on import
+        abs_path = os.path.join(MEDIA_DIR, clip['filename'])
+        if not os.path.exists(abs_path):
+            continue
+
+        event_num += 1
+        # round() instead of int() prevents drift over many clips
+        dur_frames = max(1, round(clip.get('duration', 0) * fps))
+        rec_end    = rec_pos + dur_frames
+
+        # CMX 3600 column layout:
+        # event(3) + 2sp + reel(8) + 1sp + chan(5) + 1sp + edit(2) + 6sp + TCs separated by single spaces
+        lines.append(
+            f"{event_num:03d}  "
+            f"{'AX':<8} "
+            f"{'V':<5} "
+            f"{'C        '}"
+            f"{tc(0)} {tc(dur_frames)} {tc(rec_pos)} {tc(rec_end)}"
+        )
         lines.append(f"* FROM CLIP NAME: {clip['filename']}")
-        lines.append(f"* COMMENT: {clip['label']}")
+        # SOURCE FILE with absolute path lets Resolve auto-link without pre-importing media
+        lines.append(f"* SOURCE FILE: {abs_path}")
+        if clip.get('label'):
+            lines.append(f"* COMMENT: {clip['label']}")
         lines.append("")
-        tc_start = tc_end
+        rec_pos = rec_end
 
-    return Response("\n".join(lines), mimetype='text/plain',
+    body = "\n".join(lines) + "\n"   # trailing newline — some Resolve versions need it
+    return Response(body, mimetype='text/plain',
                     headers={"Content-Disposition":
                              "attachment; filename=chalkbot_session.edl"})
 
