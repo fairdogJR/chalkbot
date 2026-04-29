@@ -3,5 +3,7 @@ __pycache__/
 media/
 scenes/
 slates/
+sounds/
+prompts/
 *.egg-info/
 .env

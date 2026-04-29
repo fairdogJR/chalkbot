@@ -7,12 +7,41 @@ SCENES_DIR  = "/home/tim/chalkbot/scenes"
 MEDIA_DIR   = "/home/tim/chalkbot/media"
 SLATES_DIR  = "/home/tim/chalkbot/slates"
 PROMPTS_DIR = "/home/tim/chalkbot/prompts"
+SOUNDS_DIR  = "/home/tim/chalkbot/sounds"
 
 # Resolve manim from the same Python environment running this server
 _manim_candidate = os.path.join(os.path.dirname(sys.executable), 'manim')
 MANIM = _manim_candidate if os.path.exists(_manim_candidate) else 'manim'
-for d in [SCENES_DIR, MEDIA_DIR, SLATES_DIR, PROMPTS_DIR]:
+for d in [SCENES_DIR, MEDIA_DIR, SLATES_DIR, PROMPTS_DIR, SOUNDS_DIR]:
     os.makedirs(d, exist_ok=True)
+
+
+# ── Sound effects: synthesize 3 subtle clips on demand via ffmpeg ──────────────
+_SFX_RECIPES = {
+    "write.mp3":  ("sine=frequency=2000:duration=0.05",
+                   "afade=t=in:d=0.005,afade=t=out:st=0.02:d=0.03,volume=0.25"),
+    "whoosh.mp3": ("anoisesrc=color=brown:duration=0.4",
+                   "highpass=f=200,lowpass=f=1500,afade=t=in:d=0.05,afade=t=out:st=0.2:d=0.2,volume=0.2"),
+    "wave.mp3":   ("sine=frequency=330:duration=1.0",
+                   "tremolo=f=4,afade=t=in:d=0.2,afade=t=out:st=0.7:d=0.3,volume=0.18"),
+}
+
+
+def ensure_sounds():
+    """Generate the 3 SFX files if missing. No-op if all present or ffmpeg missing."""
+    missing = [n for n in _SFX_RECIPES if not os.path.exists(os.path.join(SOUNDS_DIR, n))]
+    if not missing:
+        return True
+    if not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0:
+        return False
+    for name in missing:
+        src, af = _SFX_RECIPES[name]
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", src, "-af", af,
+             os.path.join(SOUNDS_DIR, name)],
+            capture_output=True, timeout=15
+        )
+    return all(os.path.exists(os.path.join(SOUNDS_DIR, n)) for n in _SFX_RECIPES)
 
 def load_session():
     path = os.path.join(SLATES_DIR, "_current.json")
@@ -152,6 +181,15 @@ select:hover { border-color: #3a3a3a; }
   display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;
 }
 .ph-controls select { flex: 1; min-width: 100px; font-size: 12px; padding: 6px 10px; }
+.ph-audio-toggle {
+  display: flex; align-items: center; gap: 5px; cursor: pointer;
+  font-size: 11px; color: var(--gray); padding: 6px 9px;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 6px;
+  user-select: none; transition: all .2s;
+}
+.ph-audio-toggle:hover { border-color: #3a3a3a; color: var(--light); }
+.ph-audio-toggle input { accent-color: var(--yellow); cursor: pointer; }
+.ph-audio-toggle:has(input:checked) { color: var(--yellow); border-color: var(--yellow); }
 .ph-out-wrap { position: relative; margin-top: 12px; display: none; }
 #ph-out {
   width: 100%; height: 220px; background: #0a0a0a; color: #aaa;
@@ -301,7 +339,7 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
   <div class="modal">
     <button class="modal-close" onclick="closeHelp()">✕</button>
     <h3>⚡ Chalkbot Help</h3>
-    <p><b style="color:var(--light)">Prompt Helper:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, and detail level, then hit Build Prompt. Copy the result and paste it into Claude.ai — Claude writes the Manim code for you. Save favourite prompts to reload them later.</p>
+    <p><b style="color:var(--light)">Prompt Helper:</b> Describe what you want to explain in plain English. Choose a visual theme, pacing, detail level, and optionally toggle <b>🔊 Audio</b> for subtle SFX (write tick on text, gentle whoosh on arrows, soft sine pad on waveforms — capped at ~6-8 cues per scene). Hit Build Prompt, copy, paste into Claude.ai. Save favourite prompts to reload them later.</p>
     <p><b style="color:var(--light)">Slate code:</b> Paste a Manim Python scene. Classes auto-detect — pick one from the dropdown. Add a section label, choose quality, hit Render.</p>
     <p><b style="color:var(--light)">Storyboard:</b> Each rendered clip appears below. Click any row to load its code back into the editor. Hover to reveal Play, Download, Delete.</p>
     <p><b style="color:var(--light)">Slates:</b> A Slate saves the entire session including all code. Load a Slate to restore storyboard and auto-load the first clip's code.</p>
@@ -366,6 +404,10 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
           <option value="overview">Overview</option>
           <option value="detailed">Detailed</option>
         </select>
+        <label class="ph-audio-toggle" data-tip="Add subtle SFX: write tick, arrow whoosh, waveform pad">
+          <input type="checkbox" id="ph-audio">
+          <span>🔊 Audio</span>
+        </label>
         <button class="btn btn-primary btn-sm" onclick="buildPrompt()" data-tip="Build prompt to copy into Claude">Build Prompt</button>
       </div>
 
@@ -718,6 +760,7 @@ async function buildPrompt() {
       theme:  document.getElementById('ph-theme').value,
       pace:   document.getElementById('ph-pace').value,
       detail: document.getElementById('ph-detail').value,
+      audio:  document.getElementById('ph-audio').checked,
     })
   });
   const data = await res.json();
@@ -749,6 +792,7 @@ async function savePrompt() {
       theme:  document.getElementById('ph-theme').value,
       pace:   document.getElementById('ph-pace').value,
       detail: document.getElementById('ph-detail').value,
+      audio:  document.getElementById('ph-audio').checked,
     })
   });
   document.getElementById('ph-save-name').value = '';
@@ -774,10 +818,11 @@ async function loadSavedPrompt(filename) {
   const list = await res.json();
   const p    = list.find(x => x.filename === filename);
   if (!p) return;
-  document.getElementById('ph-topic').value  = p.topic  || '';
-  document.getElementById('ph-theme').value  = p.theme  || 'chalk';
-  document.getElementById('ph-pace').value   = p.pace   || 'deliberate';
-  document.getElementById('ph-detail').value = p.detail || 'overview';
+  document.getElementById('ph-topic').value    = p.topic  || '';
+  document.getElementById('ph-theme').value    = p.theme  || 'chalk';
+  document.getElementById('ph-pace').value     = p.pace   || 'deliberate';
+  document.getElementById('ph-detail').value   = p.detail || 'overview';
+  document.getElementById('ph-audio').checked  = !!p.audio;
   await buildPrompt();
 }
 
@@ -1175,13 +1220,38 @@ Mentally trace through the code and verify:
 """
 
 
-def build_prompt_text(topic, theme, pace, detail):
-    return _PROMPT_TEMPLATE.format(
+_AUDIO_SECTION = """\
+
+## Audio effects (subtle — restraint is the goal)
+Add brief sound effects via `self.add_sound(path, gain=-15)` IMMEDIATELY before the
+matching `self.play(...)` call. Use these absolute paths only — do NOT invent others:
+
+- Before `self.play(Write(text))` (any Text or MathTex):
+  `self.add_sound("/home/tim/chalkbot/sounds/write.mp3", gain=-15)`
+- Before `self.play(Create(arrow))` or `self.play(GrowArrow(...))`:
+  `self.add_sound("/home/tim/chalkbot/sounds/whoosh.mp3", gain=-12)`
+- Before `self.play(Create(plot))` where `plot = axes.plot(...)` or similar waveform:
+  `self.add_sound("/home/tim/chalkbot/sounds/wave.mp3", gain=-15)`
+
+Rules:
+- ONE sound per `self.play(...)` call. Never stack.
+- NO sounds for `FadeIn`, `FadeOut`, `Transform`, `ReplacementTransform`, `Indicate`, or `self.wait(...)`. Those are silent.
+- 6-8 sound calls TOTAL is the upper bound for a scene. Less is better.
+- ONLY the three paths above are valid. Do not add other sounds.\
+"""
+
+
+def build_prompt_text(topic, theme, pace, detail, audio=False):
+    body = _PROMPT_TEMPLATE.format(
         topic=topic,
         theme_desc=_THEMES.get(theme, _THEMES['chalk']),
         pace_desc=_PACES.get(pace, _PACES['deliberate']),
         detail_desc=_DETAILS.get(detail, _DETAILS['overview']),
     )
+    if audio:
+        ensure_sounds()
+        body += _AUDIO_SECTION
+    return body
 
 
 def list_saved_prompts():
@@ -1193,6 +1263,10 @@ def list_saved_prompts():
             'filename': os.path.basename(fn),
             'name':     d.get('name', 'Untitled'),
             'topic':    d.get('topic', ''),
+            'theme':    d.get('theme', 'chalk'),
+            'pace':     d.get('pace', 'deliberate'),
+            'detail':   d.get('detail', 'overview'),
+            'audio':    d.get('audio', False),
             'created':  d.get('created', ''),
         })
     return out
@@ -1205,9 +1279,10 @@ def prompt_build():
     theme  = data.get('theme',  'chalk')
     pace   = data.get('pace',   'deliberate')
     detail = data.get('detail', 'overview')
+    audio  = bool(data.get('audio', False))
     if not topic:
         return jsonify(error="No topic provided"), 400
-    return jsonify(prompt=build_prompt_text(topic, theme, pace, detail))
+    return jsonify(prompt=build_prompt_text(topic, theme, pace, detail, audio))
 
 
 @app.route('/prompts')
@@ -1223,12 +1298,13 @@ def prompts_save():
     theme  = data.get('theme',  'chalk')
     pace   = data.get('pace',   'deliberate')
     detail = data.get('detail', 'overview')
+    audio  = bool(data.get('audio', False))
     slug   = name.lower().replace(' ', '_')[:32]
     ts     = datetime.now().strftime('%Y%m%d_%H%M%S')
     fn     = f"{slug}_{ts}.json"
     with open(os.path.join(PROMPTS_DIR, fn), 'w') as f:
         json.dump({'name': name, 'topic': topic, 'theme': theme,
-                   'pace': pace, 'detail': detail,
+                   'pace': pace, 'detail': detail, 'audio': audio,
                    'created': datetime.now().strftime('%Y-%m-%d %H:%M')}, f, indent=2)
     return jsonify(ok=True, filename=fn)
 
