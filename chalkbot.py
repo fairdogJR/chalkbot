@@ -222,6 +222,9 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
 }
 .clip-row:hover { border-color: var(--yellow); background: #1e1e1e; }
 .clip-row.active { border-color: var(--yellow); background: #1e1e1e; }
+.clip-row.unsel  { opacity: .5; }
+.clip-row.unsel .clip-scene { color: var(--gray); }
+.clip-pick { width: 14px; height: 14px; flex-shrink: 0; cursor: pointer; accent-color: var(--yellow); }
 .clip-num   { color: #444; font-size: 11px; min-width: 18px; flex-shrink: 0; }
 .clip-scene { color: var(--yellow); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; flex-shrink: 0; }
 .clip-dur   { color: #555; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
@@ -305,14 +308,14 @@ h2 { color: var(--gray); font-size: 13px; letter-spacing: 1px; text-transform: u
     <p><b style="color:var(--light)">Quality:</b> Low (15 fps), Medium (30 fps), High (60 fps). Match your timeline fps when possible.</p>
 
     <h3 style="margin-top:24px;font-size:16px">📽 DaVinci Resolve Import</h3>
-    <p>Pick the EDL fps to match your project, hit <b>Export DaVinci EDL</b>, then in Resolve:</p>
-    <p style="margin-left:12px">1. Open or create a project. Set <b>Project Settings → Master Settings → Timeline frame rate</b> to match the EDL fps you exported (default <b>30</b>).</p>
-    <p style="margin-left:12px">2. Switch to the <b>Edit</b> page.</p>
-    <p style="margin-left:12px">3. Right-click in the Media Pool → <b>Timelines → Import → Pre-Conformed EDL</b>… (or <kbd>File → Import → Timeline → Pre-Conformed EDL</kbd>)</p>
-    <p style="margin-left:12px">4. Select <code>chalkbot_session.edl</code> from your Downloads folder.</p>
-    <p style="margin-left:12px">5. In the dialog: set <b>Standard FPS</b> to the same value, check <b>Automatically import source clips into media pool</b>, click <b>OK</b>.</p>
-    <p style="margin-left:12px">6. Resolve auto-imports the MP4s from <code>~/chalkbot/media/</code> via the embedded SOURCE FILE paths and lays them on V1 with correct durations and your section labels as comments.</p>
-    <p style="color:#888;font-size:12px;margin-top:8px">⚠ If clips show offline: in the Media Pool, right-click → <b>Relink Selected Clips</b> and point at <code>~/chalkbot/media</code>. This happens if the EDL is moved to a different machine.</p>
+    <p>Use the <b>checkbox</b> on each clip to choose what goes into the EDL. Pick the fps to match your project and hit <b>Export Selected as EDL</b>.</p>
+    <p style="margin-left:12px">1. Download each MP4 you want using the ⬇ button on its clip row, or copy the files from <code>~/chalkbot/media/</code> into your usual media folder.</p>
+    <p style="margin-left:12px">2. In Resolve, open or create a project. Set <b>Project Settings → Master Settings → Timeline frame rate</b> to match the EDL fps you exported.</p>
+    <p style="margin-left:12px">3. Switch to the <b>Edit</b> page. Drag your MP4s into the <b>Media Pool</b> first — Resolve matches them by filename to the EDL.</p>
+    <p style="margin-left:12px">4. Right-click in the Media Pool → <b>Timelines → Import → Pre-Conformed EDL</b>… (or <kbd>File → Import → Timeline → Pre-Conformed EDL</kbd>)</p>
+    <p style="margin-left:12px">5. Select <code>chalkbot_session.edl</code> from your Downloads folder.</p>
+    <p style="margin-left:12px">6. In the dialog set <b>Standard FPS</b> to the same value, click <b>OK</b>. Resolve builds a V1 timeline with your clips in order and your section labels as event comments.</p>
+    <p style="color:#888;font-size:12px;margin-top:8px">⚠ The EDL references each clip by basename only (e.g. <code>4f7bae2c_MyScene.mp4</code>) — wherever you put the MP4s, just make sure they're in the Media Pool before importing the EDL.</p>
   </div>
 </div>
 
@@ -425,7 +428,7 @@ class MyScene(Scene):
         <option value="50">50 fps</option>
         <option value="60">60 fps</option>
       </select>
-      <button class="btn btn-sec"    onclick="exportEDL()"    data-tip="Download EDL for DaVinci Resolve">⬇ Export DaVinci EDL</button>
+      <button class="btn btn-sec"    onclick="exportEDL()"    data-tip="Export checked clips as EDL for DaVinci Resolve">⬇ Export Selected as EDL</button>
       <button class="btn btn-danger" onclick="clearSession()" data-tip="Clear current storyboard">✕ Clear Storyboard</button>
     </div>
     <pre id="edl-out"></pre>
@@ -552,8 +555,12 @@ async function loadStoryboard(autoLoadIdx = -1) {
   }
 
   sb.innerHTML = sessionClips.map((clip, i) => `
-    <div class="clip-row${i === activeClipIdx ? ' active' : ''}"
+    <div class="clip-row${i === activeClipIdx ? ' active' : ''}" id="clip-row-${i}"
          onclick="loadClipCode(${i})">
+      <input type="checkbox" class="clip-pick" data-idx="${i}" checked
+             onclick="event.stopPropagation()"
+             onchange="toggleClipPick(${i}, this.checked)"
+             data-tip="Include in EDL export">
       <span class="clip-actions" onclick="event.stopPropagation()">
         <button class="ic-btn" onclick="playClip(${i})" data-tip="Preview">▶</button>
         <a class="ic-btn" href="/video/${escHtml(clip.filename)}" download="${escHtml(clip.filename)}" data-tip="Download">⬇</a>
@@ -614,9 +621,22 @@ function playClip(idx) {
 }
 
 // ── EDL Export ───────────────────────────────────────────────────────────────
+function toggleClipPick(idx, checked) {
+  const row = document.getElementById('clip-row-' + idx);
+  if (row) row.classList.toggle('unsel', !checked);
+}
+
 async function exportEDL() {
-  const fps  = document.getElementById('edl-fps').value;
-  const res  = await fetch('/export/edl?fps=' + encodeURIComponent(fps));
+  const fps     = document.getElementById('edl-fps').value;
+  const checked = [...document.querySelectorAll('.clip-pick:checked')]
+                    .map(cb => cb.dataset.idx);
+  if (!checked.length) {
+    alert('Select at least one clip to export.');
+    return;
+  }
+  const url  = '/export/edl?fps=' + encodeURIComponent(fps)
+             + '&clips=' + encodeURIComponent(checked.join(','));
+  const res  = await fetch(url);
   const text = await res.text();
   const out  = document.getElementById('edl-out');
   out.textContent = text;
@@ -955,13 +975,23 @@ def slates_delete():
 def export_edl():
     session = load_session()
 
-    # Timeline framerate: 24, 25, 30 are safe Resolve defaults. 30 is standard for web/explainer.
+    # Timeline framerate
     try:
         fps = int(request.args.get('fps', 30))
     except (TypeError, ValueError):
         fps = 30
     if fps not in (24, 25, 30, 50, 60):
         fps = 30
+
+    # Optional clip-selection: ?clips=0,2,3  (omit to export all)
+    sel_param = request.args.get('clips', '').strip()
+    if sel_param:
+        try:
+            selected = {int(x) for x in sel_param.split(',') if x.strip() != ''}
+        except ValueError:
+            selected = None
+    else:
+        selected = None  # None = include everything
 
     def tc(frames: int) -> str:
         h = (frames // (fps * 3600)) % 24
@@ -971,24 +1001,20 @@ def export_edl():
         return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
 
     lines = ["TITLE: Chalkbot Session", "FCM: NON-DROP FRAME", ""]
+    rec_pos   = fps * 3600   # 01:00:00:00 record-start convention
+    event_num = 0
 
-    # Record TC starts at 01:00:00:00 (industry convention — leaves room for pre-roll)
-    rec_pos    = fps * 3600
-    event_num  = 0
-
-    for clip in session:
-        # Skip orphaned entries (mp4 deleted from disk) — would cause offline clips on import
-        abs_path = os.path.join(MEDIA_DIR, clip['filename'])
-        if not os.path.exists(abs_path):
+    for idx, clip in enumerate(session):
+        if selected is not None and idx not in selected:
+            continue
+        # Skip orphans
+        if not os.path.exists(os.path.join(MEDIA_DIR, clip['filename'])):
             continue
 
         event_num += 1
-        # round() instead of int() prevents drift over many clips
         dur_frames = max(1, round(clip.get('duration', 0) * fps))
         rec_end    = rec_pos + dur_frames
 
-        # CMX 3600 column layout:
-        # event(3) + 2sp + reel(8) + 1sp + chan(5) + 1sp + edit(2) + 6sp + TCs separated by single spaces
         lines.append(
             f"{event_num:03d}  "
             f"{'AX':<8} "
@@ -997,14 +1023,14 @@ def export_edl():
             f"{tc(0)} {tc(dur_frames)} {tc(rec_pos)} {tc(rec_end)}"
         )
         lines.append(f"* FROM CLIP NAME: {clip['filename']}")
-        # SOURCE FILE with absolute path lets Resolve auto-link without pre-importing media
-        lines.append(f"* SOURCE FILE: {abs_path}")
+        # Basename only — Resolve will look for the file in its media pool / project search paths
+        lines.append(f"* SOURCE FILE: {clip['filename']}")
         if clip.get('label'):
             lines.append(f"* COMMENT: {clip['label']}")
         lines.append("")
         rec_pos = rec_end
 
-    body = "\n".join(lines) + "\n"   # trailing newline — some Resolve versions need it
+    body = "\n".join(lines) + "\n"
     return Response(body, mimetype='text/plain',
                     headers={"Content-Disposition":
                              "attachment; filename=chalkbot_session.edl"})
